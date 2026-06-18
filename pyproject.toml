@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hybril-retrieval-routing"
+version = "0.1.0"
+description = "Query routing research harness for mixed retrieval workloads"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "click>=8.1",
+  "joblib>=1.4",
+  "scikit-learn>=1.5",
+]
+
+[project.optional-dependencies]
+hotpotqa = ["datasets>=3.0"]
+dense-transformer = ["sentence-transformers>=3.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+hybril-routing = "hybril_routing.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
