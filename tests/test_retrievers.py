@@ -3,7 +3,7 @@ from hybril_routing.eval import build_retrievers, make_demo_dataset
 
 def test_retrievers_cover_the_expected_demo_queries() -> None:
     examples, passages = make_demo_dataset()
-    retrievers = build_retrievers(passages)
+    retrievers = build_retrievers(passages, use_parametric_llm=False)
 
     bm25_hits = retrievers["bm25"].retrieve(examples[0].query, top_k=1)
     dense_hits = retrievers["dense"].retrieve(examples[1].query, top_k=1)

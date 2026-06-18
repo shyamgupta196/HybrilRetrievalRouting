@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import json
 import math
+import os
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable, Sequence
+from urllib import error, parse, request
 
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -131,5 +135,100 @@ class GraphRetriever(Retriever):
 
 
 class NoRetrievalRetriever(Retriever):
+    def __init__(
+        self,
+        *,
+        enabled: bool = True,
+        model_name: str = "gemini-2.0-flash",
+        api_key_env_var: str = "GEMINI_API_KEY",
+        env_path: str = ".env",
+        timeout_seconds: int = 20,
+    ) -> None:
+        self.enabled = enabled
+        self.model_name = model_name
+        self.api_key_env_var = api_key_env_var
+        self.env_path = env_path
+        self.timeout_seconds = timeout_seconds
+        self._answer_cache: dict[str, str] = {}
+
     def retrieve(self, query: str, top_k: int = 5) -> list[Passage]:
-        return []
+        if not self.enabled or top_k <= 0:
+            return []
+        answer = self._answer_cache.get(query)
+        if answer is None:
+            api_key = self._resolve_api_key()
+            answer = self._generate_with_gemini(query, api_key)
+            self._answer_cache[query] = answer
+        return [
+            Passage(
+                id=f"parametric:{abs(hash(query))}",
+                text=answer,
+                title="Gemini Parametric Answer",
+                score=1.0,
+                source="parametric",
+                metadata={"provider": "gemini", "model": self.model_name},
+            )
+        ]
+
+    def _resolve_api_key(self) -> str:
+        env_value = os.getenv(self.api_key_env_var)
+        if env_value:
+            return env_value
+        file_values = self._read_env_file(self.env_path)
+        api_key = file_values.get(self.api_key_env_var)
+        if api_key:
+            return api_key
+        raise RuntimeError(
+            f"Missing {self.api_key_env_var}. Set it in the environment or in {self.env_path} to use NoRetrievalRetriever."
+        )
+
+    def _read_env_file(self, env_path: str) -> dict[str, str]:
+        path = Path(env_path)
+        if not path.exists():
+            return {}
+        values: dict[str, str] = {}
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip().strip('"').strip("'")
+        return values
+
+    def _generate_with_gemini(self, query: str, api_key: str) -> str:
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent?"
+            f"{parse.urlencode({'key': api_key})}"
+        )
+        prompt = (
+            "Answer the question directly in one short paragraph. "
+            "Do not mention retrieval, confidence, or safety policies.\n"
+            f"Question: {query}"
+        )
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 256},
+        }
+        req = request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with request.urlopen(req, timeout=self.timeout_seconds) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except error.HTTPError as exc:  # pragma: no cover - network error path
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"Gemini request failed with HTTP {exc.code}: {detail}") from exc
+        except error.URLError as exc:  # pragma: no cover - network error path
+            raise RuntimeError(f"Gemini request failed: {exc.reason}") from exc
+
+        candidates = body.get("candidates", [])
+        if not candidates:
+            raise RuntimeError("Gemini returned no candidates")
+        parts = candidates[0].get("content", {}).get("parts", [])
+        text = "".join(part.get("text", "") for part in parts).strip()
+        if not text:
+            raise RuntimeError("Gemini returned an empty response")
+        return text

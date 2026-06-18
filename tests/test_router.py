@@ -11,7 +11,7 @@ def test_heuristic_router_routes_demo_queries() -> None:
 
 def test_trained_router_can_fit_demo_labels() -> None:
     examples, passages = make_demo_dataset()
-    retrievers = build_retrievers(passages)
+    retrievers = build_retrievers(passages, use_parametric_llm=False)
     router = StrategyRouter().fit(examples)
 
     assert router.score(examples) >= 0.75

@@ -195,13 +195,13 @@ def load_hotpotqa_bundle(
     )
 
 
-def build_retrievers(passages: Iterable[Passage]) -> dict[str, Retriever]:
+def build_retrievers(passages: Iterable[Passage], use_parametric_llm: bool = True) -> dict[str, Retriever]:
     passage_list = list(passages)
     return {
         "bm25": BM25Retriever(passage_list),
         "dense": DenseRetriever(passage_list),
         "graph": GraphRetriever(passage_list),
-        "parametric": NoRetrievalRetriever(),
+        "parametric": NoRetrievalRetriever(enabled=use_parametric_llm),
     }
 
 

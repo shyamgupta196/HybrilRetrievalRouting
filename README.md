@@ -16,6 +16,14 @@ python -m pip install -e .
 hybril-routing demo
 ```
 
+The parametric strategy (`NoRetrievalRetriever`) uses Gemini and reads `GEMINI_API_KEY` from your environment first, then from `.env` in the repo root.
+
+```bash
+echo 'GEMINI_API_KEY="your-key"' >> .env
+```
+
+If you need an offline run (for tests or local smoke checks), disable parametric LLM calls by building retrievers with `use_parametric_llm=False`.
+
 To run the HotpotQA benchmark, install the optional dataset dependency first:
 
 ```bash
