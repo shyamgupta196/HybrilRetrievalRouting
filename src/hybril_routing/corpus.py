@@ -51,7 +51,12 @@ def tokenize(text: str) -> list[str]:
 
 
 def extract_entities(text: str) -> list[str]:
-    return [match.group(0).strip() for match in CAPITAL_PHRASE_RE.finditer(text)]
+    question_words = {"who", "what", "where", "when", "which", "why", "how"}
+    return [
+        match.group(0).strip()
+        for match in CAPITAL_PHRASE_RE.finditer(text)
+        if match.start() > 0 and match.group(0).strip().lower() not in question_words
+    ]
 
 
 def stopword_ratio(text: str) -> float:

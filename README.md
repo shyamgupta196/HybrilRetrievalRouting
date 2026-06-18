@@ -16,6 +16,13 @@ python -m pip install -e .
 hybril-routing demo
 ```
 
+To run the HotpotQA benchmark, install the optional dataset dependency first:
+
+```bash
+python -m pip install -e .[hotpotqa]
+hybril-routing benchmark --dataset hotpotqa --train-limit 256 --eval-limit 128
+```
+
 ## Suggested next steps
 
 - Plug in a real corpus such as HotpotQA or BEIR.

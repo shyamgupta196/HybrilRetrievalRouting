@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Iterable, Mapping, Sequence
 import json
 
-from .corpus import make_passage, make_query, answer_in_passage
+from .corpus import make_passage, answer_in_passage
 from .models import Passage, QueryExample
 from .retrievers import BM25Retriever, DenseRetriever, GraphRetriever, NoRetrievalRetriever, Retriever
 from .router import StrategyRouter
@@ -27,6 +27,14 @@ class BenchmarkResult:
     router_hit_rate: float
     oracle_hit_rate: float
     retriever_metrics: dict[str, RetrieverMetrics]
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetBundle:
+    train_examples: list[QueryExample]
+    eval_examples: list[QueryExample]
+    passages: list[Passage]
+    dataset_name: str
 
 
 def make_demo_dataset() -> tuple[list[QueryExample], list[Passage]]:
@@ -57,32 +65,134 @@ def make_demo_dataset() -> tuple[list[QueryExample], list[Passage]]:
         ),
     ]
     examples = [
-        make_query(
-            "Who founded Sinclair Research?",
-            ["Clive Sinclair"],
+        QueryExample(
+            query="Who founded Sinclair Research?",
+            answers=("Clive Sinclair",),
             gold_strategy="bm25",
             query_type="factoid",
         ),
-        make_query(
-            "Which compact home computer was released in 1981 by the company started by Clive Sinclair?",
-            ["ZX-81"],
+        QueryExample(
+            query="Which compact home computer was released in 1981 by the company started by Clive Sinclair?",
+            answers=("ZX-81",),
             gold_strategy="dense",
             query_type="semantic",
         ),
-        make_query(
-            "Who succeeded the CEO of the company that acquired Orion Labs?",
-            ["Dana Chen"],
+        QueryExample(
+            query="Who succeeded the CEO of the company that acquired Orion Labs?",
+            answers=("Dana Chen",),
             gold_strategy="graph",
             query_type="bridge",
         ),
-        make_query(
-            "What is the capital of France?",
-            ["Paris"],
+        QueryExample(
+            query="What is the capital of France?",
+            answers=("Paris",),
             gold_strategy="parametric",
             query_type="common_knowledge",
         ),
     ]
     return examples, passages
+
+
+def _get_hotpotqa_load_dataset():
+    try:
+        from datasets import load_dataset
+    except ImportError as error:  # pragma: no cover - optional dependency path
+        raise RuntimeError(
+            "HotpotQA support requires the optional 'datasets' dependency. Install with `pip install -e .[hotpotqa]`."
+        ) from error
+    return load_dataset
+
+
+def hotpotqa_record_to_example(record: Mapping[str, object], split: str) -> QueryExample:
+    return QueryExample(
+        query=str(record["question"]),
+        answers=(str(record["answer"]),),
+        query_type=str(record.get("type") or "hotpotqa"),
+        metadata={
+            "id": str(record.get("id", "")),
+            "level": str(record.get("level", "")),
+            "split": split,
+        },
+    )
+
+
+def hotpotqa_record_to_passages(record: Mapping[str, object], split: str) -> list[Passage]:
+    context = record["context"]
+    titles = list(context["title"])
+    sentences = list(context["sentences"])
+    supporting_facts = record.get("supporting_facts") or {}
+    supporting_titles = list(supporting_facts.get("title", []))
+    record_id = str(record.get("id", ""))
+    passages: list[Passage] = []
+    for index, (title, sentence_list) in enumerate(zip(titles, sentences, strict=True)):
+        body = " ".join(str(sentence) for sentence in sentence_list)
+        passage_text = f"{title}. {body}".strip()
+        passages.append(
+            make_passage(
+                f"{split}:{record_id}:{index}",
+                passage_text,
+                title=str(title),
+                dataset="hotpotqa",
+                split=split,
+                question_id=record_id,
+                query_type=str(record.get("type", "")),
+                level=str(record.get("level", "")),
+                supporting_titles=supporting_titles,
+            )
+        )
+    return passages
+
+
+def dedupe_passages(passages: Sequence[Passage]) -> list[Passage]:
+    unique: dict[tuple[str, str], Passage] = {}
+    ordered: list[Passage] = []
+    for passage in passages:
+        key = (passage.title.casefold(), passage.text.casefold())
+        if key in unique:
+            continue
+        unique[key] = passage
+        ordered.append(passage)
+    return ordered
+
+
+def load_hotpotqa_bundle(
+    *,
+    config: str = "distractor",
+    train_limit: int | None = 512,
+    eval_limit: int | None = 128,
+    dataset_name: str = "hotpotqa/hotpot_qa",
+) -> DatasetBundle:
+    load_dataset = _get_hotpotqa_load_dataset()
+    dataset = load_dataset(dataset_name, config)
+    train_split = dataset["train"]
+    eval_split = dataset["validation"]
+    if train_limit is not None:
+        train_split = train_split.select(range(min(train_limit, len(train_split))))
+    if eval_limit is not None:
+        eval_split = eval_split.select(range(min(eval_limit, len(eval_split))))
+
+    train_records = [dict(record) for record in train_split]
+    eval_records = [dict(record) for record in eval_split]
+    train_examples = [hotpotqa_record_to_example(record, split="train") for record in train_records]
+    eval_examples = [hotpotqa_record_to_example(record, split="validation") for record in eval_records]
+    passages = dedupe_passages(
+        [
+            passage
+            for record, split in ((record, "train") for record in train_records)
+            for passage in hotpotqa_record_to_passages(record, split=split)
+        ]
+        + [
+            passage
+            for record, split in ((record, "validation") for record in eval_records)
+            for passage in hotpotqa_record_to_passages(record, split=split)
+        ]
+    )
+    return DatasetBundle(
+        train_examples=train_examples,
+        eval_examples=eval_examples,
+        passages=passages,
+        dataset_name=f"{dataset_name}:{config}",
+    )
 
 
 def build_retrievers(passages: Iterable[Passage]) -> dict[str, Retriever]:
@@ -93,6 +203,18 @@ def build_retrievers(passages: Iterable[Passage]) -> dict[str, Retriever]:
         "graph": GraphRetriever(passage_list),
         "parametric": NoRetrievalRetriever(),
     }
+
+
+def label_examples_with_oracle(
+    examples: Iterable[QueryExample],
+    retrievers: Mapping[str, Retriever],
+    top_k: int = 3,
+) -> list[QueryExample]:
+    labeled_examples: list[QueryExample] = []
+    for example in examples:
+        retrievals = {name: retriever.retrieve(example.query, top_k=top_k) for name, retriever in retrievers.items()}
+        labeled_examples.append(example.with_strategy(oracle_strategy(example, retrievals)))
+    return labeled_examples
 
 
 def first_answer_rank(passages: Iterable[Passage], answers: Iterable[str]) -> int | None:

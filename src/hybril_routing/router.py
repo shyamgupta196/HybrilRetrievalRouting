@@ -17,13 +17,10 @@ MULTI_HOP_MARKERS = {
     "acquired",
     "before",
     "after",
-    "company",
     "succeeded",
     "merged",
     "subsidiary",
     "parent",
-    "that",
-    "which",
 }
 PARAMETRIC_MARKERS = {
     "capital",
@@ -72,15 +69,17 @@ def extract_router_features(query: str) -> dict[str, float]:
 
 
 def heuristic_strategy(query: str) -> str:
-    tokens = set(tokenize(query))
+    token_list = tokenize(query)
+    tokens = set(token_list)
+    token_count = len(token_list)
     if any(marker in tokens for marker in MULTI_HOP_MARKERS) or len(extract_entities(query)) >= 2:
         return "graph"
     if any(marker in tokens for marker in PARAMETRIC_MARKERS) and len(tokens) <= 8:
         return "parametric"
-    if any(char.isdigit() for char in query) or "\"" in query or "'" in query:
+    if (any(char.isdigit() for char in query) and token_count <= 8) or "\"" in query or "'" in query:
         return "bm25"
-    question_word = next((token for token in tokenize(query)[:1] if token in QUESTION_WORDS), "")
-    if question_word in {"who", "which", "when", "where"} and len(extract_entities(query)) >= 1:
+    question_word = next((token for token in token_list[:1] if token in QUESTION_WORDS), "")
+    if question_word in {"who", "which", "when", "where"} and token_count <= 7 and len(extract_entities(query)) >= 1:
         return "bm25"
     if question_word in {"what", "why", "how"} and len(tokens) <= 6 and len(extract_entities(query)) <= 1:
         return "parametric"
@@ -94,7 +93,7 @@ class StrategyRouter:
                 ("vectorizer", DictVectorizer(sparse=False)),
                 (
                     "classifier",
-                    LogisticRegression(max_iter=1000, class_weight="balanced", multi_class="auto"),
+                    LogisticRegression(max_iter=1000, class_weight="balanced"),
                 ),
             ]
         )
